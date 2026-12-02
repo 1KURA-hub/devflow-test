@@ -60,6 +60,7 @@ class BaseClient:
         *,
         json: Any = None,
         params: Optional[dict] = None,
+        files: Any = None,
     ) -> ApiResponse:
         url = f"{self.base_url}{path}"
         resp = self.session.request(
@@ -67,6 +68,7 @@ class BaseClient:
             url=url,
             json=json,
             params=params,
+            files=files,
             timeout=REQUEST_TIMEOUT,
         )
         body: dict = {}

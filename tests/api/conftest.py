@@ -28,6 +28,7 @@ from clients.follow import FollowClient
 from clients.interaction import InteractionClient
 from clients.notification import NotificationClient
 from clients.post import PostClient
+from clients.upload import UploadClient
 from config import ALLOW_REMOTE_TESTS, BASE_URL, DEFAULT_PASSWORD
 
 
@@ -46,6 +47,7 @@ class TestUser:
     feed: FeedClient
     notification: NotificationClient
     comment: CommentClient
+    upload: UploadClient
 
 
 @pytest.fixture(scope="session")
@@ -114,6 +116,7 @@ def _register(unique_name: str) -> TestUser:
         feed=FeedClient(http),
         notification=NotificationClient(http),
         comment=CommentClient(http),
+        upload=UploadClient(http),
     )
 
 
