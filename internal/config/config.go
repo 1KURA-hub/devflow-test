@@ -22,18 +22,22 @@ type Config struct {
 	// DisableWorkers 若为 true，则 cmd/server 进程不再启动 MQ 消费者；
 	// 用于将 worker 拆分到独立进程（cmd/worker）部署的场景。
 	DisableWorkers bool
+	// WorkerMetricsAddr 控制 cmd/worker 暴露 /metrics、/healthz、/readyz 的监听地址。
+	// 为空或 "off" 时关闭 worker HTTP 端口。
+	WorkerMetricsAddr string
 }
 
 func Load() Config {
 	cfg := Config{
-		AppEnv:         getEnv("APP_ENV", "dev"),
-		HTTPAddr:       getEnv("HTTP_ADDR", ":8080"),
-		MySQLDSN:       getEnv("MYSQL_DSN", "devflow:devflow@tcp(127.0.0.1:3307)/devflow?charset=utf8mb4&parseTime=True&loc=Local"),
-		RedisAddr:      getEnv("REDIS_ADDR", ""),
-		RabbitMQURL:    getEnv("RABBITMQ_URL", ""),
-		AutoMigrate:    getBoolEnv("AUTO_MIGRATE", false),
-		JWTSecret:      getEnv("JWT_SECRET", defaultJWTSecret),
-		DisableWorkers: getBoolEnv("DISABLE_WORKERS", false),
+		AppEnv:            getEnv("APP_ENV", "dev"),
+		HTTPAddr:          getEnv("HTTP_ADDR", ":8080"),
+		MySQLDSN:          getEnv("MYSQL_DSN", "devflow:devflow@tcp(127.0.0.1:3307)/devflow?charset=utf8mb4&parseTime=True&loc=Local"),
+		RedisAddr:         getEnv("REDIS_ADDR", ""),
+		RabbitMQURL:       getEnv("RABBITMQ_URL", ""),
+		AutoMigrate:       getBoolEnv("AUTO_MIGRATE", false),
+		JWTSecret:         getEnv("JWT_SECRET", defaultJWTSecret),
+		DisableWorkers:    getBoolEnv("DISABLE_WORKERS", false),
+		WorkerMetricsAddr: getEnv("WORKER_METRICS_ADDR", ":9091"),
 	}
 	if err := cfg.Validate(); err != nil {
 		panic(err)

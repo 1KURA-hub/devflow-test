@@ -7,6 +7,7 @@ import (
 
 	"devflow/internal/cache"
 	"devflow/internal/config"
+	"devflow/internal/metrics"
 	"devflow/internal/mq"
 	"devflow/internal/repository"
 	"devflow/internal/service"
@@ -29,12 +30,18 @@ type Dependencies struct {
 	// API 进程通常设为 false，由独立的 worker 进程消费；保留 true 兼容单体部署。
 	EnableWorkers bool
 	// Ctx 用于驱动后台 goroutine（worker、ticker）退出，由调用方传入可取消的 ctx。
-	Ctx context.Context
+	Ctx              context.Context
+	Metrics          *metrics.Metrics
+	ReadinessChecks  []ReadinessCheck
+	ReadinessTimeout time.Duration
 }
 
 type App struct {
 	cfg                 config.Config
 	db                  *gorm.DB
+	metrics             *metrics.Metrics
+	readinessChecks     []ReadinessCheck
+	readinessTimeout    time.Duration
 	authService         *service.AuthService
 	postService         *service.PostService
 	followService       *service.FollowService
@@ -47,6 +54,21 @@ func NewApp(deps Dependencies) *App {
 	ctx := deps.Ctx
 	if ctx == nil {
 		ctx = context.Background()
+	}
+
+	appMetrics := deps.Metrics
+	if appMetrics == nil {
+		appMetrics = metrics.Default()
+	}
+
+	readinessChecks := deps.ReadinessChecks
+	if readinessChecks == nil {
+		readinessChecks = defaultReadinessChecks(deps.DB, deps.RedisClient, deps.Broker)
+	}
+
+	readinessTimeout := deps.ReadinessTimeout
+	if readinessTimeout <= 0 {
+		readinessTimeout = defaultReadinessTimeout
 	}
 
 	userRepo := repository.NewUserRepository(deps.DB)
@@ -66,6 +88,9 @@ func NewApp(deps Dependencies) *App {
 	app := &App{
 		cfg:                 deps.Config,
 		db:                  deps.DB,
+		metrics:             appMetrics,
+		readinessChecks:     readinessChecks,
+		readinessTimeout:    readinessTimeout,
 		authService:         service.NewAuthService(userRepo, deps.Config.JWTSecret),
 		postService:         service.NewPostService(postRepo, followRepo, userRepo, hotPostStore, followRelationStore, feedInboxStore, eventPublisher),
 		followService:       service.NewFollowService(followRepo, userRepo, postRepo, notificationService, followRelationStore, feedInboxStore),

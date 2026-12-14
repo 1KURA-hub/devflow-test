@@ -137,3 +137,54 @@ func getDeliveryEventually(t *testing.T, ctx context.Context, channel *amqp.Chan
 		}
 	}
 }
+
+func TestBrokerDisconnectedAndClosedBehavior(t *testing.T) {
+	ctx := context.Background()
+
+	var nilBroker *Broker
+	if err := nilBroker.Ping(ctx); err == nil {
+		t.Fatal("nilBroker.Ping() error = nil, want error")
+	}
+	if err := nilBroker.PublishJSON(ctx, "k", map[string]string{"a": "b"}); err != nil {
+		t.Fatalf("nilBroker.PublishJSON() error = %v, want nil", err)
+	}
+	if err := nilBroker.WaitConnected(ctx); err == nil {
+		t.Fatal("nilBroker.WaitConnected() error = nil, want error")
+	}
+	if err := nilBroker.Close(); err != nil {
+		t.Fatalf("nilBroker.Close() error = %v, want nil", err)
+	}
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	disconnected := &Broker{
+		bgCtx:    bgCtx,
+		bgCancel: bgCancel,
+		stateCh:  make(chan struct{}),
+	}
+
+	if err := disconnected.Ping(ctx); err == nil {
+		t.Fatal("disconnected.Ping() error = nil, want error")
+	}
+	if err := disconnected.PublishJSON(ctx, "k", map[string]string{"a": "b"}); err == nil {
+		t.Fatal("disconnected.PublishJSON() error = nil, want error")
+	}
+	if _, err := disconnected.Consume(QueueFeedDistribute, "test-consumer"); err == nil {
+		t.Fatal("disconnected.Consume() error = nil, want error")
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := disconnected.WaitConnected(canceledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitConnected(canceledCtx) error = %v, want context.Canceled", err)
+	}
+
+	if err := disconnected.Close(); err != nil {
+		t.Fatalf("disconnected.Close() first call error = %v", err)
+	}
+	if err := disconnected.Close(); err != nil {
+		t.Fatalf("disconnected.Close() second call error = %v", err)
+	}
+	if err := disconnected.WaitConnected(ctx); err == nil {
+		t.Fatal("WaitConnected(closed) error = nil, want error")
+	}
+}

@@ -1,17 +1,43 @@
 package db
 
 import (
+	"fmt"
 	"time"
 
 	"devflow/internal/config"
 	"devflow/internal/model"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
+const defaultMySQLIOTimeout = 1500 * time.Millisecond
+
+func normalizeMySQLDSN(raw string) (string, error) {
+	dsnCfg, err := mysqldriver.ParseDSN(raw)
+	if err != nil {
+		return "", fmt.Errorf("parse mysql dsn: %w", err)
+	}
+	if dsnCfg.Timeout == 0 {
+		dsnCfg.Timeout = defaultMySQLIOTimeout
+	}
+	if dsnCfg.ReadTimeout == 0 {
+		dsnCfg.ReadTimeout = defaultMySQLIOTimeout
+	}
+	if dsnCfg.WriteTimeout == 0 {
+		dsnCfg.WriteTimeout = defaultMySQLIOTimeout
+	}
+	dsnCfg.InterpolateParams = true
+	return dsnCfg.FormatDSN(), nil
+}
+
 func Open(cfg config.Config) (*gorm.DB, error) {
-	database, err := gorm.Open(mysql.Open(cfg.MySQLDSN), &gorm.Config{})
+	dsn, err := normalizeMySQLDSN(cfg.MySQLDSN)
+	if err != nil {
+		return nil, err
+	}
+	database, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
 	if err != nil {
 		return nil, err
 	}

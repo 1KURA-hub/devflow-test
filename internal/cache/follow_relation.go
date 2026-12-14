@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"time"
 
+	"devflow/internal/metrics"
+
 	"github.com/redis/go-redis/v9"
 )
 
@@ -60,16 +62,20 @@ func (s *FollowRelationStore) ids(ctx context.Context, key string) ([]uint64, bo
 	}
 	exists, err := s.client.Exists(ctx, key).Result()
 	if err != nil {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultError)
 		return nil, false, err
 	}
 	if exists == 0 {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultMiss)
 		return nil, false, nil
 	}
 
 	members, err := s.client.SMembers(ctx, key).Result()
 	if err != nil {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultError)
 		return nil, false, err
 	}
+	metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultHit)
 	ids := make([]uint64, 0, len(members))
 	for _, member := range members {
 		if member == followSetSentinel {
@@ -99,15 +105,18 @@ func (s *FollowRelationStore) replaceIDs(ctx context.Context, key string, ids []
 	pipe.SAdd(ctx, key, members...)
 	pipe.Expire(ctx, key, followRelationTTL)
 	_, err := pipe.Exec(ctx)
+	recordCacheResult(metrics.CacheOpSet, err)
 	return err
 }
 
 func (s *FollowRelationStore) invalidatePair(ctx context.Context, followerID, followeeID uint64) error {
-	return s.client.Del(
+	err := s.client.Del(
 		ctx,
 		followingSetKey(followerID),
 		followerSetKey(followeeID),
 	).Err()
+	recordCacheResult(metrics.CacheOpDel, err)
+	return err
 }
 
 func followingSetKey(userID uint64) string {

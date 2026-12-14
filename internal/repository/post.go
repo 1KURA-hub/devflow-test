@@ -50,6 +50,21 @@ func (r *PostRepository) FindByID(ctx context.Context, id uint64) (*model.Post, 
 	return &post, nil
 }
 
+// FindMetaByID fetches only post metadata fields without preloading Author.
+func (r *PostRepository) FindMetaByID(ctx context.Context, id uint64) (*model.Post, error) {
+	var post model.Post
+	if err := r.db.WithContext(ctx).
+		Select("id", "author_id", "like_count", "favorite_count", "comment_count", "status").
+		Where("status = ?", 1).
+		First(&post, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &post, nil
+}
+
 func (r *PostRepository) CountByAuthor(ctx context.Context, authorID uint64) (int64, error) {
 	var count int64
 	err := r.db.WithContext(ctx).

@@ -13,6 +13,7 @@ import (
 	"devflow/internal/config"
 	"devflow/internal/db"
 	"devflow/internal/handler"
+	"devflow/internal/metrics"
 	"devflow/internal/mq"
 )
 
@@ -25,6 +26,13 @@ func main() {
 	database, err := db.Open(cfg)
 	if err != nil {
 		log.Fatalf("open database: %v", err)
+	}
+	sqlDB, err := database.DB()
+	if err != nil {
+		log.Fatalf("get sql.DB: %v", err)
+	}
+	if err := metrics.RegisterDBStats(sqlDB, "devflow"); err != nil {
+		log.Fatalf("register db stats metrics: %v", err)
 	}
 
 	redisClient, err := cache.OpenRedis(rootCtx, cfg.RedisAddr)
@@ -56,8 +64,12 @@ func main() {
 	router := handler.NewRouter(app)
 
 	srv := &http.Server{
-		Addr:    cfg.HTTPAddr,
-		Handler: router,
+		Addr:              cfg.HTTPAddr,
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	go func() {

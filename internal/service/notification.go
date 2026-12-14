@@ -55,9 +55,13 @@ func (s *NotificationService) Create(ctx context.Context, input CreateNotificati
 	if content == "" {
 		content = defaultNotificationContent(input.Type)
 	}
+	eventID := input.EventID
+	if eventID == "" {
+		eventID = mq.NewEventID()
+	}
 	if s.publisher != nil {
 		if err := s.publisher.PublishNotification(ctx, mq.NotificationEvent{
-			EventID:   mq.NewEventID(),
+			EventID:   eventID,
 			UserID:    input.UserID,
 			ActorID:   input.ActorID,
 			Type:      input.Type,
@@ -69,6 +73,7 @@ func (s *NotificationService) Create(ctx context.Context, input CreateNotificati
 		}
 	}
 	return s.CreateNow(ctx, CreateNotificationInput{
+		EventID:   eventID,
 		UserID:    input.UserID,
 		ActorID:   input.ActorID,
 		Type:      input.Type,
@@ -79,8 +84,15 @@ func (s *NotificationService) Create(ctx context.Context, input CreateNotificati
 }
 
 func (s *NotificationService) CreateNow(ctx context.Context, input CreateNotificationInput) error {
+	_, err := s.CreateNowWithResult(ctx, input)
+	return err
+}
+
+// CreateNowWithResult persists the notification and reports whether a new row was created
+// (false when skipped by invalid input or processed_events idempotency deduplication).
+func (s *NotificationService) CreateNowWithResult(ctx context.Context, input CreateNotificationInput) (bool, error) {
 	if input.UserID == 0 || input.ActorID == 0 || input.UserID == input.ActorID || input.Type == "" {
-		return nil
+		return false, nil
 	}
 	content := input.Content
 	if content == "" {
@@ -100,17 +112,17 @@ func (s *NotificationService) CreateNow(ctx context.Context, input CreateNotific
 		var err error
 		created, err = s.notifications.CreateOnce(ctx, input.EventID, notification)
 		if err != nil {
-			return err
+			return false, err
 		}
 	} else if err := s.notifications.Create(ctx, notification); err != nil {
-		return err
+		return false, err
 	}
 	if !created {
-		return nil
+		return false, nil
 	}
 	logSideEffectErr("unread_increment", s.counter.IncrementIfExists(ctx, input.UserID),
 		"user_id", input.UserID, "type", input.Type)
-	return nil
+	return true, nil
 }
 
 func (s *NotificationService) List(ctx context.Context, userID uint64, input ListInput) (*NotificationListResult, error) {

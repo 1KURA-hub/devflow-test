@@ -1,9 +1,17 @@
 package mq
 
-import "context"
+import (
+	"context"
+
+	"devflow/internal/metrics"
+)
+
+type jsonPublisher interface {
+	PublishJSON(ctx context.Context, routingKey string, payload any) error
+}
 
 type Publisher struct {
-	broker *Broker
+	broker jsonPublisher
 }
 
 func NewPublisher(broker *Broker) *Publisher {
@@ -14,17 +22,24 @@ func NewPublisher(broker *Broker) *Publisher {
 }
 
 func (p *Publisher) PublishNotification(ctx context.Context, event NotificationEvent) error {
-	if p == nil {
-		return nil
-	}
-	return p.broker.PublishJSON(ctx, notificationRoutingKey(event.Type), event)
+	return p.publish(ctx, QueueNotificationCreate, notificationRoutingKey(event.Type), event)
 }
 
 func (p *Publisher) PublishPostPublished(ctx context.Context, event PostPublishedEvent) error {
-	if p == nil {
+	return p.publish(ctx, QueueFeedDistribute, RoutingKeyPostPublished, event)
+}
+
+func (p *Publisher) publish(ctx context.Context, queueName, routingKey string, payload any) error {
+	if p == nil || p.broker == nil {
 		return nil
 	}
-	return p.broker.PublishJSON(ctx, RoutingKeyPostPublished, event)
+	err := p.broker.PublishJSON(ctx, routingKey, payload)
+	if err != nil {
+		metrics.RecordMQPublish(queueName, metrics.MQResultError)
+		return err
+	}
+	metrics.RecordMQPublish(queueName, metrics.MQResultOK)
+	return nil
 }
 
 func notificationRoutingKey(notificationType string) string {

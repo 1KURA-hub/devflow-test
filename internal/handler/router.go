@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"time"
+
+	"devflow/internal/metrics"
 	"devflow/internal/middleware"
-	"devflow/internal/response"
 
 	"github.com/gin-gonic/gin"
 )
@@ -12,13 +14,21 @@ func NewRouter(app *App) *gin.Engine {
 		gin.SetMode(gin.ReleaseMode)
 	}
 
+	appMetrics := app.metrics
+	if appMetrics == nil {
+		appMetrics = metrics.Default()
+	}
+
 	router := gin.New()
-	router.Use(gin.Logger(), gin.Recovery())
+	router.Use(gin.Logger(), gin.Recovery(), middleware.Metrics(appMetrics))
 
 	router.GET("/healthz", app.healthz)
+	router.GET("/readyz", app.readyz)
+	router.GET("/metrics", gin.WrapH(appMetrics.Handler()))
 	router.Static("/uploads", "./uploads")
 
 	api := router.Group("/api")
+	api.Use(middleware.RequestTimeout(2500 * time.Millisecond))
 	{
 		api.GET("/healthz", app.healthz)
 		api.POST("/auth/register", app.register)
@@ -62,10 +72,21 @@ func NewRouter(app *App) *gin.Engine {
 	return router
 }
 
-func (a *App) healthz(c *gin.Context) {
-	response.OK(c, gin.H{
-		"status": "ok",
-		"app":    "devflow",
-		"env":    a.cfg.AppEnv,
-	})
+// NewWorkerRouter exposes liveness, readiness, and Prometheus metrics for the standalone worker process.
+func NewWorkerRouter(app *App) *gin.Engine {
+	if app.cfg.AppEnv == "prod" {
+		gin.SetMode(gin.ReleaseMode)
+	}
+
+	appMetrics := app.metrics
+	if appMetrics == nil {
+		appMetrics = metrics.Default()
+	}
+
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.GET("/healthz", app.healthz)
+	router.GET("/readyz", app.readyz)
+	router.GET("/metrics", gin.WrapH(appMetrics.Handler()))
+	return router
 }

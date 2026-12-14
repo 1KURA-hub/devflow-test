@@ -1,0 +1,172 @@
+services:
+  mysql:
+    command: ["--innodb-buffer-pool-size=128M"]
+    mem_limit: 400m
+
+  redis:
+    command: ["redis-server", "--maxmemory", "48mb", "--maxmemory-policy", "allkeys-lru"]
+    mem_limit: 64m
+
+  rabbitmq:
+    volumes:
+      - ./deploy/rabbitmq.conf:/etc/rabbitmq/conf.d/20-chaos.conf:ro
+      - ./deploy/observability/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+    mem_limit: 256m
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.9.0
+    container_name: devflow-toxiproxy
+    restart: unless-stopped
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes:
+      - ./deploy/toxiproxy.json:/config/toxiproxy.json:ro
+    ports:
+      - "127.0.0.1:8474:8474"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    mem_limit: 64m
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: devflow-backend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      APP_ENV: ${CHAOS_APP_ENV:-test}
+      HTTP_ADDR: :8080
+      MYSQL_DSN: devflow:devflow@tcp(toxiproxy:23306)/devflow?charset=utf8mb4&parseTime=True&loc=Local
+      REDIS_ADDR: toxiproxy:26379
+      RABBITMQ_URL: amqp://devflow:devflow@toxiproxy:25672/
+      AUTO_MIGRATE: "false"
+      JWT_SECRET: ${CHAOS_JWT_SECRET:-devflow-chaos-local-secret-at-least-32-bytes}
+      DISABLE_WORKERS: "true"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      toxiproxy:
+        condition: service_started
+    volumes:
+      - devflow_chaos_uploads:/app/uploads
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 128m
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: devflow-worker
+    command: ["/app/worker"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9091:9091"
+    environment:
+      APP_ENV: ${CHAOS_APP_ENV:-test}
+      MYSQL_DSN: devflow:devflow@tcp(toxiproxy:23306)/devflow?charset=utf8mb4&parseTime=True&loc=Local
+      REDIS_ADDR: toxiproxy:26379
+      RABBITMQ_URL: amqp://devflow:devflow@toxiproxy:25672/
+      AUTO_MIGRATE: "false"
+      JWT_SECRET: ${CHAOS_JWT_SECRET:-devflow-chaos-local-secret-at-least-32-bytes}
+      WORKER_METRICS_ADDR: :9091
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      toxiproxy:
+        condition: service_started
+    mem_limit: 64m
+
+  node_exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: devflow-node-exporter
+    restart: unless-stopped
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+    mem_limit: 32m
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: devflow-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-lifecycle"
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./deploy/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - devflow_prometheus_data:/prometheus
+    depends_on:
+      app:
+        condition: service_healthy
+      worker:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+      node_exporter:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 200m
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    container_name: devflow-grafana
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_ADMIN_USER: ${CHAOS_GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${CHAOS_GRAFANA_ADMIN_PASSWORD:-devflow-chaos-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/devflow-chaos.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - devflow_grafana_data:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 160m
+
+volumes:
+  devflow_chaos_uploads:
+  devflow_prometheus_data:
+  devflow_grafana_data:

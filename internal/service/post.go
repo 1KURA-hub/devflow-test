@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -15,9 +16,58 @@ import (
 )
 
 const (
-	defaultListLimit = 20
-	maxListLimit     = 50
+	defaultListLimit    = 20
+	maxListLimit        = 50
+	hotPostCacheTimeout = 300 * time.Millisecond
+	hotFeedQueryTimeout = 2 * time.Second
 )
+
+type hotFeedCall struct {
+	done  chan struct{}
+	posts []model.Post
+	err   error
+}
+
+type hotFeedGroup struct {
+	mu    sync.Mutex
+	calls map[int]*hotFeedCall
+}
+
+func (g *hotFeedGroup) do(ctx context.Context, key int, fn func() ([]model.Post, error)) ([]model.Post, error) {
+	g.mu.Lock()
+	if g.calls == nil {
+		g.calls = make(map[int]*hotFeedCall)
+	}
+	if call, ok := g.calls[key]; ok {
+		g.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.posts, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &hotFeedCall{done: make(chan struct{})}
+	g.calls[key] = call
+	g.mu.Unlock()
+
+	go func() {
+		defer func() {
+			g.mu.Lock()
+			delete(g.calls, key)
+			g.mu.Unlock()
+			close(call.done)
+		}()
+		call.posts, call.err = fn()
+	}()
+
+	select {
+	case <-call.done:
+		return call.posts, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 type PostService struct {
 	posts     *repository.PostRepository
@@ -27,6 +77,7 @@ type PostService struct {
 	relations *cache.FollowRelationStore
 	inboxes   *cache.FeedInboxStore
 	publisher *mq.Publisher
+	hotFeed   hotFeedGroup
 }
 
 type CreatePostInput struct {
@@ -162,7 +213,10 @@ func (s *PostService) ListHot(ctx context.Context, input ListInput) (*PostListRe
 	// Redis 热门榜只负责加速首屏。它是有限 topN 快照，后续页面必须按
 	// score+id 游标查询 MySQL，才能继续访问快照边界之外的热门动态。
 	if input.Cursor == nil {
-		if hotItems, available, err := s.hotPosts.List(ctx, nil, int64(limit+1)); err == nil && available && len(hotItems) > 0 {
+		cacheCtx, cancel := context.WithTimeout(ctx, hotPostCacheTimeout)
+		hotItems, available, err := s.hotPosts.List(cacheCtx, nil, int64(limit+1))
+		cancel()
+		if err == nil && available && len(hotItems) > 0 {
 			ids := hotPostIDs(hotItems)
 			posts, err := s.posts.ListByIDs(ctx, ids)
 			if err != nil {
@@ -173,6 +227,16 @@ func (s *PostService) ListHot(ctx context.Context, input ListInput) (*PostListRe
 				return buildHotPostListResult(orderPostsByIDs(posts, ids), limit, hotPostScores(hotItems)), nil
 			}
 		}
+
+		posts, err := s.hotFeed.do(ctx, limit, func() ([]model.Post, error) {
+			dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), hotFeedQueryTimeout)
+			defer dbCancel()
+			return s.posts.ListHot(dbCtx, nil, limit+1)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return buildHotPostListResult(posts, limit, nil), nil
 	}
 
 	posts, err := s.posts.ListHot(ctx, input.Cursor, limit+1)

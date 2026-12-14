@@ -50,3 +50,16 @@ func TestLoadPanicsForUnsafeProductionJWTSecret(t *testing.T) {
 	}()
 	_ = Load()
 }
+
+func TestLoadWorkerMetricsAddr(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
+	t.Setenv("WORKER_METRICS_ADDR", "")
+	if cfg := Load(); cfg.WorkerMetricsAddr != ":9091" {
+		t.Fatalf("default WorkerMetricsAddr = %q, want :9091", cfg.WorkerMetricsAddr)
+	}
+
+	t.Setenv("WORKER_METRICS_ADDR", "127.0.0.1:9191")
+	if cfg := Load(); cfg.WorkerMetricsAddr != "127.0.0.1:9191" {
+		t.Fatalf("custom WorkerMetricsAddr = %q, want 127.0.0.1:9191", cfg.WorkerMetricsAddr)
+	}
+}

@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"sync"
 
 	"devflow/internal/cache"
+	"devflow/internal/model"
 	"devflow/internal/repository"
 )
 
@@ -25,18 +27,41 @@ func NewInteractionService(interactions *repository.InteractionRepository, posts
 	}
 }
 
+func (s *InteractionService) fetchPostAndMutate(ctx context.Context, postID uint64, mutate func(context.Context) (bool, error)) (*model.Post, bool, error) {
+	var (
+		post      *model.Post
+		postErr   error
+		changed   bool
+		mutateErr error
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		post, postErr = s.posts.FindMetaByID(ctx, postID)
+	}()
+	go func() {
+		defer wg.Done()
+		changed, mutateErr = mutate(ctx)
+	}()
+	wg.Wait()
+
+	if mutateErr != nil {
+		return nil, false, mutateErr
+	}
+	if postErr != nil {
+		return nil, false, postErr
+	}
+	return post, changed, nil
+}
+
 func (s *InteractionService) Like(ctx context.Context, userID, postID uint64) error {
 	if userID == 0 || postID == 0 {
 		return ErrInvalidInput
 	}
-	if _, err := s.users.FindByID(ctx, userID); err != nil {
-		return err
-	}
-	post, err := s.posts.FindByID(ctx, postID)
-	if err != nil {
-		return err
-	}
-	created, err := s.interactions.AddLike(ctx, userID, postID)
+	post, created, err := s.fetchPostAndMutate(ctx, postID, func(ctx context.Context) (bool, error) {
+		return s.interactions.AddLike(ctx, userID, postID)
+	})
 	if err != nil || !created {
 		return err
 	}
@@ -59,11 +84,9 @@ func (s *InteractionService) Unlike(ctx context.Context, userID, postID uint64) 
 	if userID == 0 || postID == 0 {
 		return ErrInvalidInput
 	}
-	post, err := s.posts.FindByID(ctx, postID)
-	if err != nil {
-		return err
-	}
-	deleted, err := s.interactions.RemoveLike(ctx, userID, postID)
+	post, deleted, err := s.fetchPostAndMutate(ctx, postID, func(ctx context.Context) (bool, error) {
+		return s.interactions.RemoveLike(ctx, userID, postID)
+	})
 	if err != nil || !deleted {
 		return err
 	}
@@ -76,14 +99,9 @@ func (s *InteractionService) Favorite(ctx context.Context, userID, postID uint64
 	if userID == 0 || postID == 0 {
 		return ErrInvalidInput
 	}
-	if _, err := s.users.FindByID(ctx, userID); err != nil {
-		return err
-	}
-	post, err := s.posts.FindByID(ctx, postID)
-	if err != nil {
-		return err
-	}
-	created, err := s.interactions.AddFavorite(ctx, userID, postID)
+	post, created, err := s.fetchPostAndMutate(ctx, postID, func(ctx context.Context) (bool, error) {
+		return s.interactions.AddFavorite(ctx, userID, postID)
+	})
 	if err != nil || !created {
 		return err
 	}
@@ -106,11 +124,9 @@ func (s *InteractionService) Unfavorite(ctx context.Context, userID, postID uint
 	if userID == 0 || postID == 0 {
 		return ErrInvalidInput
 	}
-	post, err := s.posts.FindByID(ctx, postID)
-	if err != nil {
-		return err
-	}
-	deleted, err := s.interactions.RemoveFavorite(ctx, userID, postID)
+	post, deleted, err := s.fetchPostAndMutate(ctx, postID, func(ctx context.Context) (bool, error) {
+		return s.interactions.RemoveFavorite(ctx, userID, postID)
+	})
 	if err != nil || !deleted {
 		return err
 	}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"devflow/internal/metrics"
+
 	"github.com/redis/go-redis/v9"
 )
 
@@ -34,11 +36,14 @@ func (c *NotificationCounter) Get(ctx context.Context, userID uint64) (int64, bo
 
 	count, err := c.client.Get(ctx, unreadNotificationKey(userID)).Int64()
 	if err == redis.Nil {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultMiss)
 		return 0, false, nil
 	}
 	if err != nil {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultError)
 		return 0, false, err
 	}
+	metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultHit)
 	return count, true, nil
 }
 
@@ -46,26 +51,32 @@ func (c *NotificationCounter) Set(ctx context.Context, userID uint64, count int6
 	if c == nil || c.client == nil {
 		return nil
 	}
-	return c.client.Set(ctx, unreadNotificationKey(userID), count, notificationCounterTTL).Err()
+	err := c.client.Set(ctx, unreadNotificationKey(userID), count, notificationCounterTTL).Err()
+	recordCacheResult(metrics.CacheOpSet, err)
+	return err
 }
 
 func (c *NotificationCounter) IncrementIfExists(ctx context.Context, userID uint64) error {
 	if c == nil || c.client == nil {
 		return nil
 	}
-	return c.client.Eval(
+	err := c.client.Eval(
 		ctx,
 		incrementIfExistsScript,
 		[]string{unreadNotificationKey(userID)},
 		int64(notificationCounterTTL/time.Second),
 	).Err()
+	recordCacheResult(metrics.CacheOpSet, err)
+	return err
 }
 
 func (c *NotificationCounter) Delete(ctx context.Context, userID uint64) error {
 	if c == nil || c.client == nil {
 		return nil
 	}
-	return c.client.Del(ctx, unreadNotificationKey(userID)).Err()
+	err := c.client.Del(ctx, unreadNotificationKey(userID)).Err()
+	recordCacheResult(metrics.CacheOpDel, err)
+	return err
 }
 
 func unreadNotificationKey(userID uint64) string {

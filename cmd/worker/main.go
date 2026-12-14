@@ -7,14 +7,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
+	"net/http"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
 	"devflow/internal/cache"
 	"devflow/internal/config"
 	"devflow/internal/db"
 	"devflow/internal/handler"
+	"devflow/internal/metrics"
 	"devflow/internal/mq"
 )
 
@@ -27,6 +32,13 @@ func main() {
 	database, err := db.Open(cfg)
 	if err != nil {
 		log.Fatalf("worker open database: %v", err)
+	}
+	sqlDB, err := database.DB()
+	if err != nil {
+		log.Fatalf("worker get sql.DB: %v", err)
+	}
+	if err := metrics.RegisterDBStats(sqlDB, "devflow"); err != nil {
+		log.Fatalf("worker register db stats metrics: %v", err)
 	}
 
 	redisClient, err := cache.OpenRedis(rootCtx, cfg.RedisAddr)
@@ -49,7 +61,7 @@ func main() {
 		log.Fatalf("worker requires RABBITMQ_URL to be set")
 	}
 
-	_ = handler.NewApp(handler.Dependencies{
+	app := handler.NewApp(handler.Dependencies{
 		Config:        cfg,
 		DB:            database,
 		RedisClient:   redisClient,
@@ -58,7 +70,32 @@ func main() {
 		Ctx:           rootCtx,
 	})
 
+	var metricsSrv *http.Server
+	if addr := strings.TrimSpace(cfg.WorkerMetricsAddr); addr != "" && !strings.EqualFold(addr, "off") {
+		metricsSrv = &http.Server{
+			Addr:              addr,
+			Handler:           handler.NewWorkerRouter(app),
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			WriteTimeout:      15 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
+		go func() {
+			log.Printf("devflow worker metrics listening on %s", addr)
+			if err := metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("run worker metrics server: %v", err)
+			}
+		}()
+	}
+
 	log.Printf("devflow worker started, consuming MQ queues")
 	<-rootCtx.Done()
+	if metricsSrv != nil {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("worker metrics server shutdown error: %v", err)
+		}
+		cancel()
+	}
 	log.Printf("devflow worker received shutdown signal, exiting")
 }

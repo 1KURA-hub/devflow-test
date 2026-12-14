@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"devflow/internal/metrics"
 	"devflow/internal/pagination"
 
 	"github.com/redis/go-redis/v9"
@@ -57,7 +58,16 @@ func (s *FeedInboxStore) Exists(ctx context.Context, userID uint64) (bool, error
 		return false, nil
 	}
 	exists, err := s.client.Exists(ctx, feedInboxReadyKey(userID)).Result()
-	return exists > 0, err
+	if err != nil {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultError)
+		return false, err
+	}
+	if exists > 0 {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultHit)
+		return true, nil
+	}
+	metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultMiss)
+	return false, nil
 }
 
 func (s *FeedInboxStore) AddPosts(ctx context.Context, userID uint64, items []FeedInboxItem) error {
@@ -75,12 +85,14 @@ func (s *FeedInboxStore) AddPosts(ctx context.Context, userID uint64, items []Fe
 	if len(args) == 2 {
 		return nil
 	}
-	return s.client.Eval(
+	err := s.client.Eval(
 		ctx,
 		addPostsIfInboxExistsScript,
 		[]string{feedInboxKey(userID), feedInboxReadyKey(userID)},
 		args...,
 	).Err()
+	recordCacheResult(metrics.CacheOpSet, err)
+	return err
 }
 
 func (s *FeedInboxStore) Rebuild(ctx context.Context, userID uint64, items []FeedInboxItem) error {
@@ -110,6 +122,7 @@ func (s *FeedInboxStore) Rebuild(ctx context.Context, userID uint64, items []Fee
 	}
 	pipe.Set(ctx, feedInboxReadyKey(userID), "1", feedInboxTTL)
 	_, err := pipe.Exec(ctx)
+	recordCacheResult(metrics.CacheOpSet, err)
 	return err
 }
 
@@ -120,16 +133,20 @@ func (s *FeedInboxStore) PostIDs(ctx context.Context, userID uint64, cursor *pag
 	key := feedInboxKey(userID)
 	exists, err := s.client.Exists(ctx, feedInboxReadyKey(userID)).Result()
 	if err != nil {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultError)
 		return nil, false, err
 	}
 	if exists == 0 {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultMiss)
 		return nil, false, nil
 	}
 
 	members, err := s.client.ZRevRangeWithScores(ctx, key, 0, -1).Result()
 	if err != nil {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultError)
 		return nil, false, err
 	}
+	metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultHit)
 
 	items := make([]FeedInboxItem, 0, len(members))
 	for _, member := range members {
@@ -169,7 +186,9 @@ func (s *FeedInboxStore) Delete(ctx context.Context, userID uint64) error {
 	if s == nil || s.client == nil {
 		return nil
 	}
-	return s.client.Del(ctx, feedInboxKey(userID), feedInboxReadyKey(userID)).Err()
+	err := s.client.Del(ctx, feedInboxKey(userID), feedInboxReadyKey(userID)).Err()
+	recordCacheResult(metrics.CacheOpDel, err)
+	return err
 }
 
 func (s *FeedInboxStore) RemovePosts(ctx context.Context, userID uint64, postIDs []uint64) error {
@@ -185,7 +204,9 @@ func (s *FeedInboxStore) RemovePosts(ctx context.Context, userID uint64, postIDs
 	if len(members) == 0 {
 		return nil
 	}
-	return s.client.ZRem(ctx, feedInboxKey(userID), members...).Err()
+	err := s.client.ZRem(ctx, feedInboxKey(userID), members...).Err()
+	recordCacheResult(metrics.CacheOpDel, err)
+	return err
 }
 
 func feedInboxKey(userID uint64) string {

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 
+	"devflow/internal/metrics"
 	"devflow/internal/pagination"
 
 	"github.com/redis/go-redis/v9"
@@ -55,7 +56,7 @@ func (s *HotPostStore) SetScore(ctx context.Context, postID uint64, score int64)
 		return nil
 	}
 	member := strconv.FormatUint(postID, 10)
-	return s.client.Eval(
+	err := s.client.Eval(
 		ctx,
 		setHotScoreScript,
 		[]string{hotPostsKey, hotPostsReadyKey},
@@ -63,6 +64,8 @@ func (s *HotPostStore) SetScore(ctx context.Context, postID uint64, score int64)
 		member,
 		hotPostsMaxItems,
 	).Err()
+	recordCacheResult(metrics.CacheOpSet, err)
+	return err
 }
 
 // HotPostItem 是 Rebuild 的输入：post_id + 当前热度分数。
@@ -94,6 +97,7 @@ func (s *HotPostStore) Rebuild(ctx context.Context, items []HotPostItem) error {
 	}
 	pipe.Set(ctx, hotPostsReadyKey, "1", 0)
 	_, err := pipe.Exec(ctx)
+	recordCacheResult(metrics.CacheOpSet, err)
 	return err
 }
 
@@ -101,18 +105,20 @@ func (s *HotPostStore) List(ctx context.Context, cursor *pagination.Cursor, limi
 	if s == nil || s.client == nil {
 		return nil, false, nil
 	}
-	exists, err := s.client.Exists(ctx, hotPostsReadyKey).Result()
-	if err != nil {
+	pipe := s.client.Pipeline()
+	existsCmd := pipe.Exists(ctx, hotPostsReadyKey)
+	membersCmd := pipe.ZRevRangeWithScores(ctx, hotPostsKey, 0, -1)
+	if _, err := pipe.Exec(ctx); err != nil {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultError)
 		return nil, false, err
 	}
-	if exists == 0 {
+	if existsCmd.Val() == 0 {
+		metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultMiss)
 		return nil, false, nil
 	}
 
-	members, err := s.client.ZRevRangeWithScores(ctx, hotPostsKey, 0, -1).Result()
-	if err != nil {
-		return nil, false, err
-	}
+	members := membersCmd.Val()
+	metrics.RecordCacheOp(metrics.CacheOpGet, metrics.CacheResultHit)
 	items := make([]HotPostItem, 0, len(members))
 	for _, member := range members {
 		id, err := strconv.ParseUint(fmt.Sprint(member.Member), 10, 64)
