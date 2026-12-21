@@ -23,6 +23,7 @@ export class AuthPage {
     await expect(this.page.getByRole("heading", { name: "登录 DevFlow" })).toBeVisible();
     await expect(this.page.getByLabel("用户名")).toBeVisible();
     await expect(this.page.getByLabel("密码")).toBeVisible();
+    await expect(this.page.getByLabel("密码")).toHaveAttribute("type", "password");
   }
 
   errorMessage(): Locator {
