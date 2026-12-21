@@ -144,6 +144,31 @@ jobs:
           cat server.log
           exit 1
 
+      - name: Prepare hot feed and measure notification recovery during Redis outage
+        working-directory: tests/api
+        env:
+          REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: |
+          set -eu
+          export CHAOSLAB_RUN_ID="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          probe=tests/test_probe.py::test_probe_like_notification
+          CHAOSLAB_PHASE=baseline python -m pytest -o addopts= "$probe"
+          docker stop "$REDIS_CONTAINER"
+          trap 'docker start "$REDIS_CONTAINER"' EXIT
+          start=$(date -u +%FT%T.%6NZ)
+          CHAOSLAB_PHASE=fault python -m pytest -o addopts= "$probe"
+          docker start "$REDIS_CONTAINER"
+          trap - EXIT
+          for i in {1..30}; do
+            if docker exec "$REDIS_CONTAINER" redis-cli ping | grep -q PONG; then break; fi
+            sleep 1
+          done
+          docker exec "$REDIS_CONTAINER" redis-cli ping | grep -q PONG
+          echo "CHAOSLAB_RUN_ID=$CHAOSLAB_RUN_ID" >> "$GITHUB_ENV"
+          echo "CHAOSLAB_PHASE=recovery" >> "$GITHUB_ENV"
+          echo "CHAOSLAB_FAULT_START=$start" >> "$GITHUB_ENV"
+          echo "CHAOSLAB_FAULT_END=$(date -u +%FT%T.%6NZ)" >> "$GITHUB_ENV"
+
       - name: Run pytest
         working-directory: tests/api
         run: python -m pytest
