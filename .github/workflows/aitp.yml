@@ -116,7 +116,8 @@ jobs:
         if: always() && env.ROOT == 'tests/e2e' && env.BUILD != '' && env.TASK == env.LIMITED_TASK
         run: |
           npm run build --prefix "$RUNNER_TEMP/login-variant"
-          npm install --prefix "$RUNNER_TEMP/tools" @playwright/mcp@0.0.88 playwright@1.60.0
+          npm install --prefix "$RUNNER_TEMP/tools" @playwright/mcp@0.0.88 playwright@1.66.1
+          "$RUNNER_TEMP/tools/node_modules/.bin/playwright" install chromium
           python -m pip install 'mcp>=1.12,<2'
       - name: Evaluate UI repair
         if: always() && env.ROOT == 'tests/e2e' && env.BUILD != ''
