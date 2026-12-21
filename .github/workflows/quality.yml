@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - codex/aitp-cloud
   workflow_dispatch:
 
 permissions:
@@ -144,9 +145,61 @@ jobs:
           cat server.log
           exit 1
 
+      - name: Prepare hot feed and measure notification recovery during Redis outage
+        if: github.ref == 'refs/heads/codex/aitp-cloud'
+        working-directory: tests/api
+        env:
+          REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: |
+          set -eu
+          export CHAOSLAB_RUN_ID="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          probe=tests/test_probe.py::test_probe_like_notification
+          CHAOSLAB_PHASE=baseline python -m pytest -o addopts= "$probe"
+          docker stop "$REDIS_CONTAINER"
+          trap 'docker start "$REDIS_CONTAINER"' EXIT
+          start=$(date -u +%FT%T.%6NZ)
+          CHAOSLAB_PHASE=fault python -m pytest -o addopts= "$probe"
+          docker start "$REDIS_CONTAINER"
+          trap - EXIT
+          for i in {1..30}; do
+            if docker exec "$REDIS_CONTAINER" redis-cli ping | grep -q PONG; then break; fi
+            sleep 1
+          done
+          docker exec "$REDIS_CONTAINER" redis-cli ping | grep -q PONG
+          echo "CHAOSLAB_RUN_ID=$CHAOSLAB_RUN_ID" >> "$GITHUB_ENV"
+          echo "CHAOSLAB_PHASE=recovery" >> "$GITHUB_ENV"
+          echo "CHAOSLAB_FAULT_START=$start" >> "$GITHUB_ENV"
+          echo "CHAOSLAB_FAULT_END=$(date -u +%FT%T.%6NZ)" >> "$GITHUB_ENV"
+
       - name: Run pytest
         working-directory: tests/api
-        run: python -m pytest
+        run: python -m pytest --junitxml=aitp.xml
+
+      - name: Extract API outcomes without logs or parameter values
+        if: always() && github.ref == 'refs/heads/codex/aitp-cloud'
+        working-directory: tests/api
+        shell: python
+        run: |
+          import json, xml.etree.ElementTree as ET
+          from pathlib import Path
+          rows = []
+          def record(kind, name, status, ms):
+              rows.append(dict(kind=kind, name=name[:300], status=status, duration_ms=max(0, int(ms))))
+
+          if Path('aitp.xml').exists():
+              for case in ET.parse('aitp.xml').iter('testcase'):
+                  status = 'failed' if case.find('failure') is not None or case.find('error') is not None else 'skipped' if case.find('skipped') is not None else 'passed'
+                  record('api', case.get('classname') + '::' + case.get('name').split('[')[0], status, float(case.get('time','0'))*1000)
+          Path('api.json').write_text(json.dumps(rows))
+
+      - name: Publish API test data
+        if: always() && github.ref == 'refs/heads/codex/aitp-cloud'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aitp-api
+          path: tests/api/api.json
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Install Allure CLI
         run: |
@@ -259,7 +312,50 @@ jobs:
 
       - name: Run Playwright tests
         working-directory: tests/e2e
-        run: npx playwright test
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/codex/aitp-cloud ]; then
+            PLAYWRIGHT_JSON_OUTPUT_FILE=aitp.json npx playwright test --reporter=list,html,allure-playwright,json
+          else
+            npx playwright test
+          fi
+
+      - name: Extract UI outcomes without logs or parameter values
+        if: always() && github.ref == 'refs/heads/codex/aitp-cloud'
+        working-directory: tests/e2e
+        shell: python
+        run: |
+          import json, xml.etree.ElementTree as ET
+          from pathlib import Path
+          rows = []
+          def record(kind, name, status, ms):
+              rows.append(dict(kind=kind, name=name[:300], status=status, duration_ms=max(0, int(ms))))
+
+          def visit(suite, parents):
+              parents = parents + [suite['title']]
+              for spec in suite.get('specs', []):
+                  for test in spec['tests']:
+                      results = test['results']
+                      status = results[-1]['status'] if results else 'skipped'
+                      if status not in ('passed', 'skipped'):
+                          status = 'failed'
+                      record('ui', ' / '.join(parents + [spec['title']]), status, sum(r['duration'] for r in results))
+              for child in suite.get('suites', []):
+                  visit(child, parents)
+
+          if Path('aitp.json').exists():
+              for suite in json.loads(Path('aitp.json').read_text())['suites']:
+                  visit(suite, [])
+
+          Path('ui.json').write_text(json.dumps(rows))
+
+      - name: Publish UI test data
+        if: always() && github.ref == 'refs/heads/codex/aitp-cloud'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aitp-ui
+          path: tests/e2e/ui.json
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Install Allure CLI
         run: |
@@ -296,3 +392,49 @@ jobs:
           path: tests/e2e/test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+
+  aitp-report:
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/codex/aitp-cloud' && startsWith(github.event.head_commit.message, 'AITP run ')
+    needs: [unit-build, api-tests, e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: aitp-*
+          merge-multiple: true
+      - name: Send only test names, timings and outcomes to AITP
+        env:
+          CHECKS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json, os, time, urllib.request as http
+          from pathlib import Path
+
+          rows = []
+          for kind in ['api', 'ui']:
+              path = Path(kind+'.json')
+              if path.exists():
+                  rows.extend(json.loads(path.read_text()))
+
+          checks = {k:v['result'] for k,v in json.loads(os.environ['CHECKS']).items()}
+          data = json.dumps(dict(rows=rows,checks=checks)).encode()
+          token_url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience=aitp-devflow'
+          for attempt in range(5):
+              try:
+                  req = http.Request(token_url, headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+                  with http.urlopen(req,timeout=15) as r:
+                      token = json.load(r)['value']
+                  req = http.Request('https://1kura.xyz/api/v1/devflow/report',data,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+                  with http.urlopen(req,timeout=30) as r:
+                      print('AITP response',r.status,len(rows),'tests')
+                  break
+              except OSError:
+                  if attempt == 4:
+                      raise
+                  time.sleep(8)
