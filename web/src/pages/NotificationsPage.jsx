@@ -112,7 +112,7 @@ export function NotificationsPage() {
             </button>
             <div className="notification-actions">
               {!item.is_read ? (
-                <button className="text-link" onClick={() => markRead(item.id)}>
+                <button className="text-link" aria-label="设为已读" onClick={() => markRead(item.id)}>
                   标记已读
                 </button>
               ) : null}

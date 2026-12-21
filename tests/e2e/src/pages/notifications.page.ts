@@ -18,7 +18,7 @@ export class NotificationsPage {
 
   async markRead(notificationID: number): Promise<void> {
     const item = this.notification(notificationID);
-    await item.getByRole("button", { name: "标记已读" }).click();
+    await item.getByRole('button',{name:"设为已读",exact:true}).click();
     await expect(item.getByRole("button", { name: "标记已读" })).toBeHidden();
   }
 
