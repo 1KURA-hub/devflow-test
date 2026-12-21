@@ -44,6 +44,7 @@ jobs:
           - 6379:6379
         options: --health-cmd="redis-cli ping" --health-interval=5s --health-retries=20
     env:
+      DRILL_TASK: ${{ vars.AITP_LOGIN_DRILL_TASK }}
       TASK: ${{ inputs.task }}
       AITP_REPOSITORY_ID: ${{ vars.AITP_REPOSITORY_ID }}
       AITP_URL: https://1kura.xyz
@@ -119,6 +120,9 @@ jobs:
         run: python "$RUNNER_TEMP/kit/cloud.py" repair
       - name: Verify candidate without credentials
         if: always() && env.CANDIDATE == 'yes'
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+          REDIS_CONTAINER: ${{ job.services.redis.id }}
         run: python "$RUNNER_TEMP/kit/cloud.py" verify
       - name: Review repair evidence
         if: always() && env.CANDIDATE == 'yes'
